@@ -936,9 +936,62 @@ function measureTables(sections, valueHeader = "Value") {
     <tbody>${sec.rows.map((row) => `<tr><td>${esc(row.label)}</td><td class="num">${rowHtml(row)}</td></tr>`).join("")}</tbody></table></div></div>`).join("");
 }
 
-// Report for one pair: the four measure groups as Measure | Value tables.
+// Evaluation metrics of an inference result, one row per view: the reference-assisted attack's
+// no-defence experiments (full, 1/2 … 1/5 of the filter), or the no-defence baseline and each
+// view an attack ran on. Accuracy is the share of correct inferences in that view (the attack's
+// success rate); precision, recall, F1 and the confusion matrix exist only for the
+// reference-assisted attack, which classifies records, and stay empty for the others.
+// Null for manipulation, which infers nothing.
+function evaluationRows(r, isManipulation = false) {
+  r = r || {};
+  if (isManipulation) return null;
+  if (r.experiments) {
+    return r.experiments.map((e) => ({ label: e.configuration, visibility: e.visibility_ratio, bits: e.observed_bits,
+      accuracy: e.accuracy, precision: e.macro_precision, recall: e.macro_recall, f1: e.macro_f1, confusion: e.confusion }));
+  }
+  const res = (r.attack_support && r.attack_support.result) || r.view_result;
+  if (res && res.baseline) {
+    return [res.baseline, ...(res.rows || [])].map((x) => ({ label: x.label,
+      visibility: x.visibility_percentage == null ? null : x.visibility_percentage / 100, bits: x.visible_bits,
+      accuracy: x.accuracy ?? x.success_rate, precision: x.macro_precision, recall: x.macro_recall,
+      f1: x.macro_f1, confusion: x.confusion }));
+  }
+  // An attack run alone on the complete filter.
+  if (r.attack_only && r.security && r.security.asr != null) {
+    return [{ label: "Complete Bloom filter (no defence)", visibility: 1, bits: null, accuracy: r.security.asr }];
+  }
+  return null;
+}
+
+// Evaluation metrics table: accuracy, precision, recall, F1, per-class errors (from the
+// confusion matrix) and visibility, one row per view.
+function evaluationCard(rows) {
+  if (!rows || !rows.length) return "";
+  const classes = [...new Set(rows.flatMap((x) => Object.keys(x.confusion || {})))].sort();
+  const p = (v) => (v == null ? NA_HTML : `${+(v * 100).toFixed(2)}%`);
+  const f = (v) => (v == null ? NA_HTML : Number(v).toFixed(3));
+  const errors = (x, c) => {
+    const actual = x.confusion && x.confusion[c];
+    if (!actual) return NA_HTML;
+    const total = Object.values(actual).reduce((t, n) => t + n, 0);
+    return `${total - actual[c]} of ${total}`;
+  };
+  const body = rows.map((x) => `<tr><td>${esc(x.label)}</td><td class="num">${p(x.visibility)}</td>
+      <td class="num">${x.bits ?? NA_HTML}</td><td class="num">${p(x.accuracy)}</td>
+      <td class="num">${f(x.precision)}</td><td class="num">${f(x.recall)}</td><td class="num">${f(x.f1)}</td>
+      ${classes.map((c) => `<td class="num">${errors(x, c)}</td>`).join("")}</tr>`).join("");
+  return `<div class="card stack"><h3>Evaluation metrics</h3>
+    <div class="table-wrap"><table><thead><tr><th>View</th><th class="num">Visibility</th><th class="num">Bits seen</th>
+      <th class="num">Accuracy (correct inferences)</th><th class="num">Precision</th><th class="num">Recall</th><th class="num">F1-score</th>
+      ${classes.map((c) => `<th class="num">${esc(c)} errors</th>`).join("")}</tr></thead>
+    <tbody>${body}</tbody></table></div>
+    <p class="small muted">Accuracy is the share of correct inferences in each view. Precision, recall and F1 (macro averages over the classes) and the per-class errors from the confusion matrix exist only for the reference-assisted attack, which classifies records; the other attacks show N/A.</p></div>`;
+}
+
+// Report for one pair: the four measure groups as Measure | Value tables, plus the evaluation
+// metrics when the attack classifies (reference-assisted fragment inference).
 function simpleReport(r, isManipulation = false) {
-  return measureTables(measureSections(r, isManipulation));
+  return measureTables(measureSections(r, isManipulation)) + evaluationCard(evaluationRows(r, isManipulation));
 }
 
 // One report for the whole run: the same four groups and rows as each report, every value
@@ -953,9 +1006,11 @@ function combinedReport(reports) {
   }));
   const included = reports.map((p, i) => `<button type="button" class="btn jump-btn" data-jump="run-report-${i + 1}">Report ${i + 1}</button>
     <span class="small muted">${esc(p.attackName)} × ${esc(p.defenseName)}</span>`).join("");
+  // Evaluation metrics are per view, not averaged: every classifying report's rows, labelled by report.
+  const evaluation = reports.flatMap((p, i) => (p.evaluation || []).map((x) => ({ ...x, label: `Report ${i + 1} · ${x.label}` })));
   return `<div class="card stack"><h3>Combined report</h3>
       <p class="small muted">Average of ${reports.length} reports:</p><div class="row">${included}</div></div>
-    ${measureTables(sections, `Combined (average of ${reports.length})`)}`;
+    ${measureTables(sections, `Combined (average of ${reports.length})`)}${evaluationCard(evaluation)}`;
 }
 
 // A run's output. One pair: its report. Several pairs: tabs, Combined first, then one tab per report.
@@ -1170,7 +1225,7 @@ function renderSecurity() {
         const reports = [];
         const addReport = (attack, attackName, defense, defenseName, html, result) =>
           reports.push({ attack, attackName, defense, defenseName, sum: pairSummary(result),
-            sections: measureSections(result, securityTab === "manipulation"),
+            sections: measureSections(result, securityTab === "manipulation"), evaluation: evaluationRows(result, securityTab === "manipulation"),
             html: simpleReport(result, securityTab === "manipulation") });
         let errorHtml = "";
         try {
@@ -1296,10 +1351,10 @@ function renderSecurity() {
         const security = !detailed ? data.security
           : (support && support.baseline && support.baseline.security)
             || (baselineAsr == null ? {} : { asr: baselineAsr, advantage: baselineAsr, security_level: 1 - baselineAsr });
-        const result = { security, attack_only: true };
+        const result = { security, attack_only: true, experiments: data.experiments, view_result: !detailed && data.baseline ? data : null };
         const attackName = (c.attacks.find((x) => x.id === atkId) || {}).name || data.strategy || "Baseline";
         reports.push({ attack: atkId, attackName, defense: "none", defenseName: "No defence",
-          sum: pairSummary(result), sections: measureSections(result, isManipulation), html: simpleReport(result, isManipulation) });
+          sum: pairSummary(result), sections: measureSections(result, isManipulation), evaluation: evaluationRows(result, isManipulation), html: simpleReport(result, isManipulation) });
       }
     } catch (err) {
       errorHtml = `<div class="card form-error">${esc(err.message)}</div>`;

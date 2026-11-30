@@ -306,6 +306,8 @@ def run_on_views(views, seed: int = SEED, per_class: int = RECORDS_PER_CLASS, en
                    f"Accuracy {metrics['accuracy']:.0%}, macro F1 {metrics['macro_f1']:.2f} "
                    f"({metrics['correct']} of {metrics['total']} targets)",
                    accuracy=metrics["accuracy"], macro_f1=metrics["macro_f1"],
+                   macro_precision=metrics["macro_precision"], macro_recall=metrics["macro_recall"],
+                   confusion=metrics["confusion"],
                    attack_ms=round(elapsed(), 1))
 
     baseline = measure("Complete Bloom filter (no defence)", [], full_mask(m), references, targets)
@@ -354,6 +356,8 @@ def run_on_encoding(encoding, seed: int = SEED, per_class: int = RECORDS_PER_CLA
                    f"Accuracy {metrics['accuracy']:.0%}, macro F1 {metrics['macro_f1']:.2f} "
                    f"({metrics['correct']} of {metrics['total']} targets)",
                    accuracy=metrics["accuracy"], macro_f1=metrics["macro_f1"],
+                   macro_precision=metrics["macro_precision"], macro_recall=metrics["macro_recall"],
+                   confusion=metrics["confusion"],
                    attack_ms=round(elapsed(), 1))
 
     baseline = measure("Plain keyed encoding (no defence)", None)
