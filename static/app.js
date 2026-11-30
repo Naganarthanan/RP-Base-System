@@ -839,6 +839,143 @@ function partitionAttackReport(data, opts = {}) {
   </div>`;
 }
 
+// The security numbers of one result. Accepts a /defend result (inference or manipulation), a
+// raw partition-attack payload, or an attack run with no defence ({security, attack_only}).
+function pairSummary(r) {
+  r = r || {};
+  const res = r.attack_support && r.attack_support.result;
+  const s = (res && res.security) || r.security || {};
+  if (r.attack_only) {
+    // No defence: the attack's own success rate is the no-defence rate; nothing was reduced.
+    return { asr: null, baselineAsr: s.asr ?? null, security: s.security_level ?? null, reduction: null };
+  }
+  const asr = s.asr ?? r.asr ?? (r.headline ? r.headline.asr : null);
+  const baselineAsr = (res && res.baseline ? res.baseline.success_rate : null) ?? (r.headline ? r.headline.baseline_asr : null);
+  const reduction = s.risk_reduction ?? r.defense_effectiveness
+    ?? (baselineAsr && asr != null ? (baselineAsr - asr) / baselineAsr : null);
+  return {
+    asr: asr ?? null,
+    baselineAsr,
+    security: s.security_level ?? (asr != null ? 1 - asr : null),
+    reduction,
+  };
+}
+
+// The four measure groups every report shows, in one common format for inference and
+// manipulation: security measures, verification accuracy, runtime and communication, storage.
+// Each row keeps its raw value and formatter so the combined report can average it across pairs.
+// Returns [{title, rows: [{label, value, fmt, missing}]}].
+function measureSections(r, isManipulation = false) {
+  r = r || {};
+  const dict = getMeasureDict(isManipulation);
+  const res = r.attack_support && r.attack_support.result;
+  const s = (res && res.security) || r.security || {};
+  const m = r.metrics || {};
+  const acc = r.verification_accuracy || {};
+  const sum = pairSummary(r);
+  const percent = (v) => `${+(v * 100).toFixed(2)}%`;
+  const ms = (v) => `${+v.toFixed(3)} ms`;
+  const num = (v) => `${+v.toFixed(1)}`;
+  const badge = (key) => (v) => measureBadge(key, v, false, dict);
+  const row = (label, value, fmt, missing = null) => ({ label, value: value ?? null, fmt, missing });
+  const rate = (part, whole) => (whole ? part / whole : null);
+
+  // Manipulation reports detection and false-positive rates; inference reports record counts.
+  const v = isManipulation
+    ? {
+      genuine: m.false_positive_rate == null ? null : 1 - m.false_positive_rate,
+      tampered: m.detection_rate,
+      far: m.detection_rate == null ? null : 1 - m.detection_rate,
+      frr: m.false_positive_rate,
+      verifyMs: m.latency_ms,
+      storage: m.storage_percent_of_full,
+      storageFmt: (x) => `${num(x)}% of full copy per node`,
+    }
+    : {
+      genuine: rate(acc.genuine_accepted, acc.genuine_records),
+      tampered: rate(acc.tampered_rejected, acc.tampered_records),
+      far: acc.false_acceptance_rate,
+      frr: acc.false_rejection_rate,
+      verifyMs: m.average_verification_ms,
+      storage: m.storage_bytes_per_record,
+      storageFmt: (x) => `${num(x)} bytes per record`,
+    };
+
+  return [
+    { title: "Security measures", rows: [
+      row("Attack success rate, no defence", sum.baselineAsr, badge("asr")),
+      row("Attack success rate, with defence", sum.asr, badge("asr")),
+      row("Attacker advantage", s.advantage, badge("advantage")),
+      row("Security level", sum.security, badge("security_level")),
+      row("Risk reduction", sum.reduction, badge("risk_reduction")),
+    ] },
+    { title: "Verification accuracy", rows: [
+      row("Genuine records accepted", v.genuine, percent),
+      row("Tampered records rejected", v.tampered, percent),
+      row("False acceptance rate", v.far, percent),
+      row("False rejection rate", v.frr, percent),
+    ] },
+    { title: "Runtime and communication", rows: [
+      row("Average verification time", v.verifyMs, ms),
+      row("Communication per verification", m.communication_bytes_per_verification, (x) => `${num(x)} bytes`,
+        `<span class="small muted">Not measured</span>`),
+    ] },
+    { title: "Storage", rows: [
+      row("Storage", v.storage, v.storageFmt),
+    ] },
+  ];
+}
+
+const NA_HTML = `<span class="small muted">N/A</span>`;
+const rowHtml = (row) => (row.value == null ? row.missing || NA_HTML : row.fmt(row.value));
+
+// One Measure | Value table per measure group.
+function measureTables(sections, valueHeader = "Value") {
+  return sections.map((sec) => `<div class="card stack"><h3>${esc(sec.title)}</h3>
+    <div class="table-wrap"><table><thead><tr><th>Measure</th><th class="num">${esc(valueHeader)}</th></tr></thead>
+    <tbody>${sec.rows.map((row) => `<tr><td>${esc(row.label)}</td><td class="num">${rowHtml(row)}</td></tr>`).join("")}</tbody></table></div></div>`).join("");
+}
+
+// Report for one pair: the four measure groups as Measure | Value tables.
+function simpleReport(r, isManipulation = false) {
+  return measureTables(measureSections(r, isManipulation));
+}
+
+// One report for the whole run: the same four groups and rows as each report, every value
+// averaged over the attack × defence pairs that report it.
+function combinedReport(reports) {
+  const sections = reports[0].sections.map((sec, g) => ({
+    title: sec.title,
+    rows: sec.rows.map((first, k) => {
+      const values = reports.map((p) => p.sections[g].rows[k].value).filter((x) => x != null);
+      return { ...first, value: values.length ? values.reduce((t, x) => t + x, 0) / values.length : null };
+    }),
+  }));
+  const included = reports.map((p, i) => `<button type="button" class="btn jump-btn" data-jump="run-report-${i + 1}">Report ${i + 1}</button>
+    <span class="small muted">${esc(p.attackName)} × ${esc(p.defenseName)}</span>`).join("");
+  return `<div class="card stack"><h3>Combined report</h3>
+      <p class="small muted">Average of ${reports.length} reports:</p><div class="row">${included}</div></div>
+    ${measureTables(sections, `Combined (average of ${reports.length})`)}`;
+}
+
+// A run's output. One pair: its report. Several pairs: tabs, Combined first, then one tab per report.
+function runReports(reports, c) {
+  if (!reports.length) return "";
+  const title = (p, i) => `Report ${i + 1} · ${p.attackName} × ${p.defenseName}`;
+  if (reports.length === 1) {
+    return `<section class="stack"><h2>${esc(title(reports[0], 0))}</h2>${reports[0].html}</section>`;
+  }
+  const panels = [
+    { id: "run-report-combined", label: "Combined", full: "Combined report", html: combinedReport(reports, c) },
+    ...reports.map((p, i) => ({ id: `run-report-${i + 1}`, label: `Report ${i + 1}`, full: title(p, i),
+      html: `<h2>${esc(title(p, i))}</h2>${p.html}` })),
+  ];
+  const tabs = panels.map((x, i) => `<button type="button" role="tab" class="seg-btn${i ? "" : " active"}"
+      data-report-tab="${x.id}" title="${esc(x.full)}"><span>${esc(x.label)}</span></button>`).join("");
+  return `<div class="stack report-tabs"><div class="seg" role="tablist">${tabs}</div>
+    ${panels.map((x, i) => `<section class="stack" role="tabpanel" id="${x.id}"${i ? " hidden" : ""}>${x.html}</section>`).join("")}</div>`;
+}
+
 function renderSecurity() {
   document.documentElement.classList.remove("app-shell");
   const c = SECURITY[securityTab];
@@ -868,6 +1005,16 @@ function renderSecurity() {
   </main>`;
 
   const out = root.querySelector("#sec-out");
+  // Report tabs, and the "Report N" buttons in the combined report, switch the visible report.
+  out.addEventListener("click", (e) => {
+    const target = e.target.closest("[data-report-tab], [data-jump]");
+    const group = target && target.closest(".report-tabs");
+    if (!group) return;
+    const id = target.dataset.reportTab || target.dataset.jump;
+    group.querySelectorAll('[role="tabpanel"]').forEach((p) => { p.hidden = p.id !== id; });
+    group.querySelectorAll("[data-report-tab]").forEach((b) => b.classList.toggle("active", b.dataset.reportTab === id));
+    group.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
   const summary = root.querySelector("#sec-summary");
   const picked = (kind) => [...root.querySelectorAll(`input[data-kind="${kind}"]:checked`)];
   const nameOf = (kind, id) => (kind === "attack" ? c.attacks : c.defenses).find((s) => s.id === id).name;
@@ -1019,6 +1166,13 @@ function renderSecurity() {
         button.disabled = true;
         const original = button.textContent;
         button.textContent = "Running…";
+        // Reports are collected and shown together at the end: combined report first, then each pair.
+        const reports = [];
+        const addReport = (attack, attackName, defense, defenseName, html, result) =>
+          reports.push({ attack, attackName, defense, defenseName, sum: pairSummary(result),
+            sections: measureSections(result, securityTab === "manipulation"),
+            html: simpleReport(result, securityTab === "manipulation") });
+        let errorHtml = "";
         try {
           const partitionAttackIds = ["sequence_rewrite_collusion", "odd_node_hijack", "k_group_tampering"];
           const partitionDefenseIds = ["single_sequence", "single_odd", "k_sequence"];
@@ -1049,10 +1203,16 @@ function renderSecurity() {
                 const returnedIds = new Set();
                 data.results.forEach((r) => {
                   returnedIds.add(r.defense);
-                  out.insertAdjacentHTML("beforeend", defenseReport(r, c));
+                  let html = defenseReport(r, c);
                   if (r.security && securityTab === "manipulation" && !(r.attack_support && r.attack_support.result)) {
-                    out.insertAdjacentHTML("beforeend", securityMeasures(r.security, `Security measures · ${r.defense_name} vs ${attackName}`));
+                    html += securityMeasures(r.security, `Security measures · ${r.defense_name} vs ${attackName}`);
                   }
+                  // Inference partitioning strategies all come back as defense "horizontal_partitioning";
+                  // key each report by the defence that was selected so they stay separate.
+                  const defId = standardDefs.includes(r.strategy) ? r.strategy
+                    : r.defense === "salted_hashing" && standardDefs.includes("salted") ? "salted" : r.defense;
+                  const selected = c.defenses.find((x) => x.id === defId);
+                  addReport(attack, attackName, defId, r.strategy_name || r.defense_name || (selected ? selected.name : defId), html, r);
                 });
                 const missingDefs = (data.unavailable || []).filter((id) => !returnedIds.has(id));
                 if (missingDefs.length && securityTab === "manipulation" && partitionAttackIds.includes(attack)) {
@@ -1061,7 +1221,8 @@ function renderSecurity() {
                     const res = await api(`/api/security/${attack}`, "POST", {
                       defense: defId, category: "content", n: 4, k: 2, head_pin: false,
                     });
-                    out.insertAdjacentHTML("beforeend", partitionAttackReport(res, { attackName, defenseName: nameOf("defense", defId) }));
+                    addReport(attack, attackName, defId, nameOf("defense", defId),
+                      partitionAttackReport(res, { attackName, defenseName: nameOf("defense", defId) }), res.detailed_report || res);
                   }
                 }
               } catch (defErr) {
@@ -1071,7 +1232,8 @@ function renderSecurity() {
                     const res = await api(`/api/security/${attack}`, "POST", {
                       defense: defId, category: "content", n: 4, k: 2, head_pin: false,
                     });
-                    out.insertAdjacentHTML("beforeend", partitionAttackReport(res, { attackName, defenseName: nameOf("defense", defId) }));
+                    addReport(attack, attackName, defId, nameOf("defense", defId),
+                      partitionAttackReport(res, { attackName, defenseName: nameOf("defense", defId) }), res.detailed_report || res);
                   }
                 } else {
                   throw defErr;
@@ -1091,239 +1253,61 @@ function renderSecurity() {
                 const fallback = defId === "single_odd" ? "odd_node_hijack" : "k_group_tampering";
                 data = await api(`/api/security/${fallback}`, "POST", payload);
               }
-              out.insertAdjacentHTML("beforeend", partitionAttackReport(data, {
+              addReport(attack, attackName, defId, nameOf("defense", defId), partitionAttackReport(data, {
                 attackName,
                 defenseName: nameOf("defense", defId),
-              }));
+              }), data.detailed_report || data);
             }
           }
         } catch (err) {
-          out.insertAdjacentHTML("beforeend", `<div class="card form-error">${esc(err.message)}</div>`);
-        } finally { button.disabled = false; button.textContent = original; }
+          errorHtml = `<div class="card form-error">${esc(err.message)}</div>`;
+        } finally {
+          out.insertAdjacentHTML("beforeend", runReports(reports, c) + errorHtml);
+          button.disabled = false; button.textContent = original;
+        }
       }
       out.scrollIntoView({ behavior: "smooth", block: "nearest" });
       return;
     }
 
-    // Live manipulation attacks (Collusion, Partitioning, Asset substitution, Field rewrite, Node rewrite, QR swap, or baseline):
-    if (securityTab === "manipulation") {
-      button.disabled = true;
-      const original = button.textContent;
-      button.textContent = "Running…";
-      try {
-        let resultsHtml = "";
-        const partitionAttackIds = ["sequence_rewrite_collusion", "odd_node_hijack", "k_group_tampering"];
-        const attacksToRun = attacks.length ? attacks : ["manipulation"];
-
-        for (const atkId of attacksToRun) {
-          if (atkId === "collusion") {
-            const data = await api("/api/security/manipulation_collusion", "POST", {});
-            const thresholdAsr = (data.security && data.security.asr != null) ? data.security.asr : 1.0;
-            const matrix = data.matrix.map((m) => {
-              const keyBad = m.key_reconstructed === true || /^reconstructed$/i.test(String(m.key_reconstructed || ""));
-              const consBad = m.consensus_hijacked === true || /^majority$/i.test(String(m.consensus_hijacked || ""));
-              const consLabel = typeof m.consensus_hijacked === "string"
-                ? m.consensus_hijacked
-                : (consBad ? "Majority" : "Outvoted");
-              const pipeBad = m.verification_passed === true || /^bypassed$/i.test(String(m.verification_passed || ""));
-              const isSuccess = m.status === "Success" || (m.status == null && m.asr >= 0.5);
-              const resPct = m.asr != null ? pct(m.asr) : (isSuccess ? "100%" : "0%");
-              return `<tr>
-                <td>${m.colluding} of ${data.nodes}</td>
-                <td><span class="badge ${keyBad ? "bad" : "ok"}">${keyBad ? "Reconstructed" : "Safe"}</span></td>
-                <td><span class="badge ${consBad ? "bad" : "ok"}">${esc(consLabel)}</span></td>
-                <td><span class="badge ${pipeBad ? "bad" : "ok"}">${pipeBad ? "Bypassed" : "Blocked"}</span></td>
-                <td class="num"><span class="badge ${isSuccess ? "ok" : "bad"}">${isSuccess ? `Success (${resPct})` : `Failure (${resPct})`}</span></td></tr>`;
-            }).join("");
-            resultsHtml += `<div class="card stack"><div class="row spread"><h3>Collusion attack · ${esc(c.targetLabel)}</h3><span class="badge ${asrTone(thresholdAsr)}">ASR: ${pct(thresholdAsr)} at threshold (≥ ${data.threshold} nodes)</span></div>
-              <p class="small muted">${esc(data.scenario)} Consensus is hijacked and verification bypassed once ${data.threshold} of ${data.nodes} organisations collude.</p>
-              <div class="table-wrap"><table><thead><tr><th>Colluding organisations</th><th>Bloom key</th><th>Consensus</th><th>Verification pipeline</th><th class="num">Result (ASR)</th></tr></thead><tbody>${matrix}</tbody></table></div>
-              ${securityMeasures(data.security, "Security measures · Collusion attack")}
-              <div class="card"><strong>Conclusion.</strong> ${esc(data.conclusion)}</div>
-            </div>`;
-          } else if (partitionAttackIds.includes(atkId)) {
-            const payload = {
-              target_block: 3,
-              category: "content",
-              n: 4,
-              k: 2,
-              head_pin: false,
-            };
-            const data = await api(`/api/security/${atkId}`, "POST", payload);
-            resultsHtml += partitionAttackReport(data);
-          } else {
-            // Standard manipulation attacks (asset, field, node, qr, or manipulation baseline)
-            const endpoint = atkId === "manipulation" ? "/api/security/manipulation" : `/api/security/${atkId}`;
-            const data = await api(endpoint, "POST", {});
-            const row = (data.rows && data.rows.find((r) => r.system === c.target)) || (data.rows && data.rows[0]) || {};
-            const kind = { resisted: "ok", resists: "ok", failure: "ok", blocked: "ok", safe: "ok", vulnerable: "bad", leaks: "bad", success: "bad", bypassed: "bad" }[String(row.verdict || "").toLowerCase()] || (data.asr >= 0.5 ? "bad" : data.asr > 0.1 ? "warn" : "ok");
-            const stratTitle = data.strategy || (c.attacks.find((x) => x.id === atkId) || {}).name || "Manipulation attack";
-
-            const rowsHtml = (data.rows || []).map((r) => {
-              const accepted = Boolean(r.forgery_accepted || r.status === "Success" || r.verification_passed);
-              return `<tr>
-                <td><strong>${esc(r.system === "conventional" ? "Conventional (unkeyed SHA-256)" : "Bloom filter (keyed HMAC)")}</strong></td>
-                <td><span class="badge ${accepted ? "bad" : "ok"}">${accepted ? "Forgery accepted" : "Rejected"}</span></td>
-                <td class="small">${esc(r.detail)}</td></tr>`;
-            }).join("");
-
-            resultsHtml += `<div class="card stack">
-              <div class="row spread">
-                <h3>${esc(stratTitle)} · ${esc(c.targetLabel)}</h3>
-                <span class="badge ${kind}">${esc(row.verdict || (data.asr > 0 ? "vulnerable" : "resisted"))}</span>
-              </div>
-              <p class="small muted">${esc(data.scenario || "")}</p>
-              ${rowsHtml ? `<div class="table-wrap"><table><thead><tr><th>System implementation</th><th>Outcome</th><th>Detail</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>` : (row.detail ? `<p>${esc(row.detail)}</p>` : "")}
-              ${securityMeasures(data.security, `Security measures · ${esc(stratTitle)}`)}
-              <div class="card"><strong>Conclusion.</strong> ${esc(data.conclusion)}</div>
-            </div>`;
-          }
-        }
-
-        out.innerHTML = selection + resultsHtml;
-        out.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      } catch (err) {
-        out.innerHTML = `<div class="card form-error">${esc(err.message)}</div>`;
-      } finally { button.disabled = false; button.textContent = original; }
-      return;
-    }
-
-    // Adaptive attacker with no defence: every technique, every coalition, best kept.
-    if (securityTab === "inference" && attacks.includes("adaptive")) {
-      button.disabled = true;
-      const original = button.textContent;
-      button.textContent = "Running…";
-      try {
-        const data = await api("/api/security/adaptive", "POST", {});
-        out.innerHTML = selection + `<div class="card stack"><div class="row spread"><h3>Adaptive attacker (worst case) · ${esc(c.targetLabel)}</h3></div>
-          <p class="small muted">${esc(data.scenario)}</p>${attackResultTable(data)}</div>
-          ${securityMeasures(data.security, "Security measures · Adaptive attacker", [data.baseline, ...data.rows])}`;
-        out.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      } catch (err) {
-        out.innerHTML = `<div class="card form-error">${esc(err.message)}</div>`;
-      } finally { button.disabled = false; button.textContent = original; }
-      return;
-    }
-
-    // Collusion inference attack: live component, Bloom filter system only.
-    if (securityTab === "inference" && attacks.includes("collusion")) {
-      button.disabled = true;
-      const original = button.textContent;
-      button.textContent = "Running…";
-      try {
-        const data = await api("/api/security/collusion", "POST", {});
-        const matrix = data.matrix.map((m) => `<tr>
-            <td>${m.colluding} of ${data.nodes}</td>
-            <td>${m.key_reconstructed ? `<span class="badge bad">Reconstructed</span>` : `<span class="badge ok">Safe</span>`}</td>
-            <td class="num">${m.blocks_exposed} / ${data.total_blocks}</td></tr>`).join("");
-        out.innerHTML = selection + `<div class="card stack"><div class="row spread"><h3>Colluding-node dictionary attack · ${esc(c.targetLabel)}</h3><span class="badge bad">${data.blocks_exposed} of ${data.total_blocks} blocks exposed</span></div>
-          <p class="small muted">${esc(data.scenario)} The key is reconstructed once ${data.threshold} of ${data.nodes} organisations collude.</p>
-          <div class="table-wrap"><table><thead><tr><th>Colluding organisations</th><th>Bloom key</th><th class="num">Blocks exposed</th></tr></thead><tbody>${matrix}</tbody></table></div></div>
-          ${securityMeasures(data.security)}
-          <div class="card"><strong>Conclusion.</strong> ${esc(data.conclusion)}</div>`;
-        out.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      } catch (err) {
-        out.innerHTML = `<div class="card form-error">${esc(err.message)}</div>`;
-      } finally { button.disabled = false; button.textContent = original; }
-      return;
-    }
-
-    // Attack pattern mining: live component, Bloom filter system only.
-    if (securityTab === "inference" && attacks.includes("pattern_mining")) {
-      button.disabled = true;
-      const original = button.textContent;
-      button.textContent = "Running…";
-      try {
-        const data = await api("/api/security/pattern_mining", "POST", {});
-        const groups = data.rows.length
-          ? data.rows.map((g) => `<tr>
-              <td>Group ${g.group}</td>
-              <td class="num">${g.size}</td>
-              <td><span class="mono">${g.blocks.join(", ")}${g.more ? ` +${g.more}` : ""}</span></td></tr>`).join("")
-          : `<tr><td colspan="3"><span class="small muted">No linkable groups found.</span></td></tr>`;
-        out.innerHTML = selection + `<div class="card stack"><div class="row spread"><h3>Pattern / frequency linkage attack · ${esc(c.targetLabel)}</h3><span class="badge bad">${data.linkable_blocks} of ${data.total_blocks} blocks linkable</span></div>
-          <p class="small muted">${esc(data.scenario)} ${data.clusters} linkable group(s) found from filter similarity alone — no key used.</p>
-          <div class="table-wrap"><table><thead><tr><th>Linked group</th><th class="num">Records</th><th>Block numbers</th></tr></thead><tbody>${groups}</tbody></table></div></div>
-          ${securityMeasures(data.security)}
-          <div class="card"><strong>Conclusion.</strong> ${esc(data.conclusion)}</div>`;
-        out.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      } catch (err) {
-        out.innerHTML = `<div class="card form-error">${esc(err.message)}</div>`;
-      } finally { button.disabled = false; button.textContent = original; }
-      return;
-    }
-
-    // Reference-assisted fragment inference: live component, Bloom filter system only.
-    if (securityTab === "inference" && attacks.includes("reference_similarity")) {
-      button.disabled = true;
-      const original = button.textContent;
-      button.textContent = "Running…";
-      try {
-        const data = await api("/api/security/reference_similarity", "POST", {});
-        const pct = (x) => `${(x * 100).toFixed(1)}%`;
-        const labels = Object.keys(data.config.classes);
-        const tone = (acc) => (acc > data.chance_accuracy + 0.1 ? "bad" : "ok");
-        const summary = data.experiments.map((e) => `<tr>
-            <td>${esc(e.experiment)} · ${esc(e.configuration)}</td>
-            <td class="num">${pct(e.visibility_ratio)}</td>
-            <td class="num">${e.observed_bits}</td>
-            <td class="num"><span class="badge ${tone(e.accuracy)}">${pct(e.accuracy)}</span></td>
-            <td class="num">${e.macro_precision.toFixed(3)}</td>
-            <td class="num">${e.macro_recall.toFixed(3)}</td>
-            <td class="num">${e.macro_f1.toFixed(3)}</td>
-            <td class="num">${pct(e.security.advantage)}</td>
-            <td class="num">${pct(e.security.security_level)}</td>
-            <td class="num">${e.security.risk_reduction == null ? "baseline" : pct(e.security.risk_reduction)}</td>
-            <td><span class="mono small">${labels.map((l) => `${l}:${e.programme_bits_in_fragment[l]}`).join(" ")}</span></td></tr>`).join("");
-        const details = data.experiments.map((e) => {
-          const cm = labels.map((a) => `<tr><th>${esc(a)}</th>${labels.map((p) => `<td class="num">${e.confusion[a][p]}</td>`).join("")}</tr>`).join("");
-          const pc = labels.map((l) => `<tr><td>${esc(l)}</td><td class="num">${e.per_class[l].precision.toFixed(3)}</td><td class="num">${e.per_class[l].recall.toFixed(3)}</td><td class="num">${e.per_class[l].f1.toFixed(3)}</td></tr>`).join("");
-          const samples = e.sample_results.map((r) => `<tr><td class="mono">${esc(r.target_id)}</td>
-              <td><span class="mono small">${labels.map((l) => `${l} ${r.scores[l].toFixed(2)}`).join(" · ")}</span></td>
-              <td>${esc(r.predicted)}</td><td>${esc(r.ground_truth)}</td>
-              <td>${r.correct ? `<span class="badge bad">Inferred</span>` : `<span class="badge ok">Missed</span>`}</td></tr>`).join("");
-          return `<details class="card"><summary><strong>${esc(e.experiment)} · ${esc(e.configuration)}</strong> — attacker sees ${esc(e.fragment)}, bits ${e.fragment_bits[0]}–${e.fragment_bits[1] - 1}</summary>
-            <div class="stack measures-body">
-              <div class="table-wrap"><table><thead><tr><th>Actual ↓ / Predicted →</th>${labels.map((l) => `<th class="num">${esc(l)}</th>`).join("")}</tr></thead><tbody>${cm}</tbody></table></div>
-              <div class="table-wrap"><table><thead><tr><th>Class</th><th class="num">Precision</th><th class="num">Recall</th><th class="num">F1</th></tr></thead><tbody>${pc}</tbody></table></div>
-              <div class="table-wrap"><table><thead><tr><th>Target</th><th>Class scores (mean Hamming similarity %)</th><th>Predicted</th><th>Ground truth</th><th>Result</th></tr></thead><tbody>${samples}</tbody></table></div>
-            </div></details>`;
-        }).join("");
-        const cfg = data.config;
-        out.innerHTML = selection + `<div class="card stack"><div class="row spread"><h3>Reference-assisted fragment inference · ${esc(c.targetLabel)}</h3><span class="badge">Chance: ${pct(data.chance_accuracy)}</span></div>
-          <p class="small muted">${esc(data.scenario)}</p>
-          <p class="small muted">${cfg.records} synthetic records (${cfg.reference_records} reference, ${cfg.target_records} target) · target attribute: ${esc(cfg.target_attribute)} · Bloom m=${cfg.bloom_m}, k=${cfg.bloom_k} · ${esc(cfg.similarity)} similarity, ${esc(cfg.aggregation)} · seed ${cfg.seed}</p>
-          <div class="table-wrap"><table><thead><tr><th>Configuration</th><th class="num">Visibility</th><th class="num">Bits seen</th><th class="num">Accuracy</th><th class="num">Precision</th><th class="num">Recall</th><th class="num">F1</th><th class="num">Advantage</th><th class="num">Security level</th><th class="num">Risk reduction vs E1</th><th>Programme bits in fragment</th></tr></thead><tbody>${summary}</tbody></table></div>
-          <p class="small muted">Precision, recall and F1 are macro averages over the classes. Advantage = (accuracy − chance) / (1 − chance); security level = 1 − advantage. "Programme bits in fragment" is an evaluation-only diagnostic: how many of each programme's Bloom bits fall in the observed fragment (the attacker never sees it).</p></div>
-          ${securityMeasures(data.security, "Security measures (full filter)", data.experiments.map((e) => ({
-            label: `${e.experiment} · ${e.configuration}`, nodes: [],
-            visibility_percentage: Math.round(e.visibility_ratio * 10000) / 100, security: e.security })))}
-          ${details}
-          <div class="card"><strong>Conclusion.</strong> ${esc(data.conclusion)}</div>`;
-        out.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      } catch (err) {
-        out.innerHTML = `<div class="card form-error">${esc(err.message)}</div>`;
-      } finally { button.disabled = false; button.textContent = original; }
-      return;
-    }
-
+    // No defence selected: run each selected attack (or the check's baseline) on its own and show
+    // every result in the same common report format as the defended runs.
     button.disabled = true;
     const original = button.textContent;
     button.textContent = "Running…";
+    const isManipulation = securityTab === "manipulation";
+    const partitionAttackIds = ["sequence_rewrite_collusion", "odd_node_hijack", "k_group_tampering"];
+    const reports = [];
+    let errorHtml = "";
     try {
-      const data = await api(`/api/security/${securityTab}`, "POST", {});
-      const row = data.rows.find((r) => r.system === c.target) || data.rows[0];
-      const kind = { resisted: "ok", resists: "ok", vulnerable: "bad", leaks: "bad" }[row.verdict] || "";
-      out.innerHTML = selection + `<div class="card stack"><div class="row spread"><h3>Baseline result · ${esc(c.targetLabel)}</h3><span class="badge ${kind}">${esc(row.verdict)}</span></div>
-        <p class="small muted">${esc(data.scenario)}</p>
-        ${securityTab === "inference" ? `<p class="small muted">Confirmed ${row.confirmed} of ${row.guesses} guesses without the key.</p>` : ""}
-        <p>${esc(row.detail)}</p></div>
-        ${securityMeasures(data.security, `Security measures · ${esc(c.title)} baseline`)}
-        <div class="card"><strong>Conclusion.</strong> ${esc(data.conclusion)}</div>`;
-      out.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      for (const atkId of attacks.length ? attacks : [securityTab]) {
+        let endpoint = `/api/security/${atkId}`;
+        let payload = {};
+        if (isManipulation && atkId === "collusion") endpoint = "/api/security/manipulation_collusion";
+        if (isManipulation && partitionAttackIds.includes(atkId)) {
+          payload = { target_block: 3, category: "content", n: 4, k: 2, head_pin: false };
+        }
+        const data = await api(endpoint, "POST", payload);
+        // No defence was selected, so only the no-defence result is shown. Partition attacks always
+        // run against their partitioning; their fully replicated baseline is the no-defence result.
+        const detailed = data.detailed_report;
+        const support = detailed && detailed.attack_support && detailed.attack_support.result;
+        const baselineAsr = detailed && detailed.headline ? detailed.headline.baseline_asr : null;
+        const security = !detailed ? data.security
+          : (support && support.baseline && support.baseline.security)
+            || (baselineAsr == null ? {} : { asr: baselineAsr, advantage: baselineAsr, security_level: 1 - baselineAsr });
+        const result = { security, attack_only: true };
+        const attackName = (c.attacks.find((x) => x.id === atkId) || {}).name || data.strategy || "Baseline";
+        reports.push({ attack: atkId, attackName, defense: "none", defenseName: "No defence",
+          sum: pairSummary(result), sections: measureSections(result, isManipulation), html: simpleReport(result, isManipulation) });
+      }
     } catch (err) {
-      out.innerHTML = `<div class="card form-error">${esc(err.message)}</div>`;
-    } finally { button.disabled = false; button.textContent = original; }
+      errorHtml = `<div class="card form-error">${esc(err.message)}</div>`;
+    } finally {
+      out.innerHTML = selection + runReports(reports, c) + errorHtml;
+      out.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      button.disabled = false; button.textContent = original;
+    }
   };
 }
 
