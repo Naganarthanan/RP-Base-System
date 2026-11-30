@@ -377,8 +377,6 @@ const SECURITY = {
       },
       { id: "salted", name: "Per-record salted hashing", desc: "Mix a random per-record salt into every keyed hash, so the same value sets different bits in different records.", live: true,
         counters: ["pattern_mining", "reference_similarity", "adaptive"] },
-      { id: "salted_partitioned", name: "Salted + partitioned (combined)", desc: "Salt every record, then split each filter across the nodes. Salting stops similarity attacks; partitioning stops a key-holding coalition.", live: true,
-        counters: ["collusion", "pattern_mining", "reference_similarity", "adaptive"] },
     ],
   },
 };
