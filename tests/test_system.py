@@ -846,6 +846,19 @@ def test_adaptive_attacker_keeps_the_best_technique(site):
     assert salted["technique"] == "Dictionary" and salted["advantage"] > 0
 
 
+def test_adaptive_risk_reduction_is_against_the_adaptive_baseline(site):
+    # The worst case under salting is a dictionary attack, but risk reduction must compare it
+    # with the adaptive baseline (the best technique with no defence), not with the
+    # dictionary attack's own baseline.
+    result = _salted(site, "adaptive")["attack_support"]["result"]
+    baseline_asr, asr = result["baseline"]["success_rate"], result["security"]["asr"]
+    assert result["security"]["risk_reduction"] == round((baseline_asr - asr) / baseline_asr, 4)
+    assert result["security"]["risk_reduction"] > 0.5
+    for row in result["rows"]:
+        expected = round((baseline_asr - row["success_rate"]) / baseline_asr, 4)
+        assert row["security"]["risk_reduction"] == expected
+
+
 def test_ablation_covers_every_attack_and_defence(site):
     data = site.test_client().post("/api/security/ablation").get_json()
     assert [c["id"] for c in data["columns"]] == ["none", "sequential", "salted", "salted_partitioned"]

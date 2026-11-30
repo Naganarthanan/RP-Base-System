@@ -16,6 +16,7 @@ from itertools import combinations
 
 from ..common import NODES, systems
 from . import collusion, pattern_mining, reference_similarity
+from .measures import risk_reduction
 from .views import check_views, full_mask
 
 TECHNIQUES = {
@@ -72,12 +73,21 @@ def run_on_views(views, encoding=None) -> dict:
     baseline = {**chosen, "label": f"No defence (best: {TECHNIQUES[tech]})", "technique": TECHNIQUES[tech],
                 "detail": f"Attacker advantage by technique: {summary(base_candidates)}"}
 
+    def against_baseline(row):
+        # A chosen row carries its own technique's risk reduction (e.g. dictionary vs the
+        # no-defence dictionary run). The adaptive attacker is compared with the adaptive
+        # baseline instead: the best technique with no defence.
+        reduction = risk_reduction(baseline["success_rate"], row["success_rate"])
+        security = {**row["security"], "risk_reduction": None if reduction is None else round(reduction, 4)}
+        return {**row, "security": security}
+
     rows = []
     for size in sorted(by_size):
         candidates = [("collusion", results["collusion"]["rows"][size - 1])]
         for t in ("pattern_mining", "reference_similarity"):
             candidates += [(t, r) for r in results[t]["rows"] if size_of.get(r["label"]) == size]
         tech, chosen = _pick(candidates)
+        chosen = against_baseline(chosen)
         rows.append({**chosen, "label": f"{size} colluding (best: {TECHNIQUES[tech]})",
                      "technique": TECHNIQUES[tech], "colluding": size,
                      "detail": f"Best coalition {', '.join(chosen['nodes']) or 'all'}. "
