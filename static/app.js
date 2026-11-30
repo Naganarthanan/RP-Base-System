@@ -402,7 +402,11 @@ function picklist(kind, items) {
 }
 
 const pct = (x) => `${(x * 100).toFixed(1).replace(/\.0$/, "")}%`;
-const asrBadge = (x) => `<span class="badge ${x >= 0.5 ? "bad" : x > 0 ? "warn" : "ok"}">${pct(x)}</span>`;
+const asrTone = (v) => (v <= 0.1 ? "ok" : v >= 0.5 ? "bad" : "warn");
+const securityLevelTone = (v) => (v >= 0.9 ? "ok" : v >= 0.5 ? "warn" : "bad");
+const riskReductionTone = (v) => (v >= 0.5 ? "ok" : v > 0 ? "warn" : "bad");
+const thresholdTone = (v) => (v <= 1 ? "bad" : v >= 3 ? "ok" : "warn");
+const asrBadge = (x) => `<span class="badge ${asrTone(x)}">${pct(x)}</span>`;
 
 // Inference security measures (certchain/attacks/inference/measures.py).
 // Every key the backend puts in a `security` block is shown; known keys get a name,
@@ -410,23 +414,23 @@ const asrBadge = (x) => `<span class="badge ${x >= 0.5 ? "bad" : x > 0 ? "warn" 
 const MEASURES = {
   asr: { name: "Attack success rate (ASR)", kind: "pct", formula: "successes ÷ attempts",
     meaning: "Share of targets or blocks the attack succeeded on.",
-    tone: (v) => (v === 0 ? "ok" : v >= 0.5 ? "bad" : "warn") },
+    tone: asrTone },
   chance: { name: "Random-guess success", kind: "pct", formula: "1 ÷ number of possible answers",
     meaning: "What an attacker gets by guessing blindly; the floor for any real leak." },
   advantage: { name: "Attacker advantage", kind: "pct", formula: "(ASR − chance) ÷ (1 − chance)",
     meaning: "How much better than a blind guess the attacker does. 0% means no leak.",
-    tone: (v) => (v === 0 ? "ok" : v >= 0.5 ? "bad" : "warn") },
+    tone: asrTone },
   security_level: { name: "Security level", kind: "pct", formula: "1 − advantage",
     meaning: "100% means the attacker learns nothing beyond guessing; 0% means a full leak.",
-    tone: (v) => (v >= 0.9 ? "ok" : v >= 0.5 ? "warn" : "bad") },
+    tone: securityLevelTone },
   risk_reduction: { name: "Risk reduction", kind: "pct", formula: "(baseline ASR − ASR) ÷ baseline ASR",
     meaning: "How much the defence (or smaller fragment) cut the attack's success. Shown only when there is a baseline to compare with.",
-    tone: (v) => (v >= 0.5 ? "ok" : v > 0 ? "warn" : "bad") },
+    tone: riskReductionTone },
   attack_ms: { name: "Attack time", kind: "ms", formula: "wall-clock time of the attack",
     meaning: "Attacker cost in computation time." },
   collusion_threshold: { name: "Collusion threshold", kind: "int", formula: "fewest colluding organisations that expose a block",
     meaning: "How many organisations must collude before anything leaks. Higher is safer; none means no coalition leaked.",
-    tone: (v) => (v <= 1 ? "bad" : "warn") },
+    tone: thresholdTone },
   collusion_threshold_fraction: { name: "Threshold as share of nodes", kind: "pct", formula: "key threshold ÷ nodes",
     meaning: "Fraction of all organisations needed to rebuild the Bloom key." },
   link_precision: { name: "Link precision", kind: "pct", formula: "true links ÷ links found",
@@ -447,7 +451,7 @@ const MANIPULATION_MEASURES = {
     kind: "pct",
     formula: "successes ÷ attempts",
     meaning: "Share of tampered documents that bypassed the verification pipeline.",
-    tone: (v) => (v === 0 ? "ok" : v >= 0.5 ? "bad" : "warn"),
+    tone: asrTone,
   },
   chance: {
     name: "Random-guess success",
@@ -460,21 +464,21 @@ const MANIPULATION_MEASURES = {
     kind: "pct",
     formula: "(ASR − chance) ÷ (1 − chance)",
     meaning: "How much better the manipulation attack performs compared to a blind guess.",
-    tone: (v) => (v === 0 ? "ok" : v >= 0.5 ? "bad" : "warn"),
+    tone: asrTone,
   },
   security_level: {
     name: "Security level",
     kind: "pct",
     formula: "1 − advantage",
     meaning: "100% means the system successfully blocks all manipulations; 0% means a full bypass.",
-    tone: (v) => (v >= 0.9 ? "ok" : v >= 0.5 ? "warn" : "bad"),
+    tone: securityLevelTone,
   },
   risk_reduction: {
     name: "Defense Effectiveness (DE) / Risk reduction",
     kind: "pct",
     formula: "(baseline_ASR − defended_ASR) ÷ baseline_ASR",
     meaning: "How much the C2 defense (Single-sequence, Single-odd, k-sequence) reduces the manipulation attack's success.",
-    tone: (v) => (v >= 0.5 ? "ok" : v > 0 ? "warn" : "bad"),
+    tone: riskReductionTone,
   },
   attack_ms: {
     name: "Attack time",
@@ -487,7 +491,7 @@ const MANIPULATION_MEASURES = {
     kind: "int",
     formula: "fewest colluding organisations needed to tamper and bypass",
     meaning: "How many organizations must collude to manipulate a record. Higher is safer.",
-    tone: (v) => (v <= 1 ? "bad" : "warn"),
+    tone: thresholdTone,
   },
   collusion_threshold_fraction: {
     name: "Threshold as share of nodes",
@@ -561,7 +565,7 @@ function securityMeasures(s, title = "Security measures", rows = null, isManipul
       <div class="table-wrap"><table class="breakdown"><thead><tr><th class="attacker-col">Attacker</th><th class="num">Visibility</th>${cols.map((k) => `<th class="num">${esc((dict[k] || MEASURES[k] || {}).name || k)}</th>`).join("")}</tr></thead>
       <tbody>${withSecurity.map((r) => `<tr><td class="attacker-col">${esc(r.label)}${r.nodes && r.nodes.length && r.label !== r.nodes.join(", ") ? `<br><span class="small muted">${esc(r.nodes.join(", "))}</span>` : ""}</td>
         <td class="num">${r.visibility_percentage != null ? `${r.visibility_percentage}%` : ""}</td>
-        ${cols.map((k) => `<td class="num">${k === "risk_reduction" && r.security[k] == null ? "baseline" : esc(measureValue(k, r.security[k], dict))}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+        ${cols.map((k) => `<td class="num">${k === "risk_reduction" && r.security[k] == null ? `<span class="badge">baseline</span>` : measureBadge(k, r.security[k], false, dict)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
   }
   return `<details class="card measures" open><summary>
       <span class="measures-head"><strong>${esc(title)}</strong>
@@ -576,16 +580,16 @@ function securityMeasures(s, title = "Security measures", rows = null, isManipul
 }
 
 // Baseline-vs-defended table for an attack a defence ran (attacks/inference/views.py shape).
-function attackResultTable(res) {
+function attackResultTable(res, isManipulation = (securityTab === "manipulation")) {
   if (!res) return "";
+  const dict = getMeasureDict(isManipulation);
   const percentage = (value) => value == null ? "N/A" : `${value}%`;
-  // Success at or above the no-defence baseline is a red flag; any reduction is amber; zero is green.
-  const rate = (x) => `<span class="badge ${x === 0 ? "ok" : x >= res.baseline.success_rate ? "bad" : "warn"}">${pct(x)}</span>`;
+  const rate = (x) => `<span class="badge ${isManipulation ? asrTone(x) : (x === 0 ? "ok" : x >= res.baseline.success_rate ? "bad" : "warn")}">${pct(x)}</span>`;
   const resultRow = (x, base) => `<tr${base ? ` class="muted"` : ""}>
     <td>${esc(x.label)}${x.nodes.length && x.label !== x.nodes.join(", ") ? `<br><span class="small muted">${esc(x.nodes.join(", "))}</span>` : ""}</td>
     <td class="num">${percentage(x.visibility_percentage)}</td><td class="num">${rate(x.success_rate)}</td>
-    <td class="num">${x.security ? pct(x.security.security_level) : ""}</td>
-    <td class="num">${!x.security ? "" : x.security.risk_reduction == null ? (base ? "baseline" : "N/A") : pct(x.security.risk_reduction)}</td>
+    <td class="num">${x.security ? measureBadge("security_level", x.security.security_level, false, dict) : ""}</td>
+    <td class="num">${!x.security ? "" : x.security.risk_reduction == null ? (base ? `<span class="badge">baseline</span>` : "N/A") : measureBadge("risk_reduction", x.security.risk_reduction, false, dict)}</td>
     <td class="small">${esc(x.detail)}</td></tr>`;
   return `<h4>${esc(res.metric)}</h4>
     <div class="table-wrap"><table><thead><tr><th>Attacker</th><th class="num">Visibility</th><th class="num">ASR</th><th class="num">Security level</th><th class="num">Risk reduction</th><th>Detail</th></tr></thead>
@@ -720,8 +724,8 @@ function defenseReport(r, c) {
       <pre class="mono small">${esc(JSON.stringify(r, null, 2))}</pre></div>`;
   }
   const cfg = r.config, m = r.metrics, h = r.headline;
-  const verdict = (v) => v.forged_accepted
-    ? `<span class="badge bad">Forgery accepted</span>`
+  const verdict = (v) => (v.forged_accepted || v.status === "Bypassed" || v.status === "Success")
+    ? `<span class="badge bad">${v.forged_accepted ? "Forgery accepted" : esc(v.status)}</span>`
     : `<span class="badge ok">${esc(v.status)}</span>`;
   const where = (v) => v.first_finding
     ? `<span class="small">Block ${v.first_finding.block} · ${esc(v.first_finding.nodes.join(" ↔ "))}</span>`
@@ -738,9 +742,9 @@ function defenseReport(r, c) {
   const strategies = r.strategies.map((x) => `<tr>
       <td>${esc(x.label)}${x.selected ? ` <span class="badge">selected</span>` : ""}</td><td class="num">${x.storage_percent}%</td>
       <td class="num">${asrBadge(x.asr)}</td><td class="num">${asrBadge(x.asr_head_pin)}</td>
-      <td class="num">${x.false_positive ? `<span class="badge bad">yes</span>` : "none"}</td></tr>`).join("");
-  const sweep = r.node_sweep.map((x) => `<tr><td>${x.nodes}</td><td class="num">${pct(x.asr_c2)}</td><td class="num">${pct(x.model_c2)}</td>
-      <td class="num">${pct(x.asr_majority)}</td></tr>`).join("");
+      <td class="num">${x.false_positive ? `<span class="badge bad">Yes</span>` : `<span class="badge ok">None</span>`}</td></tr>`).join("");
+  const sweep = r.node_sweep.map((x) => `<tr><td>${x.nodes}</td><td class="num">${asrBadge(x.asr_c2)}</td><td class="num">${pct(x.model_c2)}</td>
+      <td class="num">${asrBadge(x.asr_majority)}</td></tr>`).join("");
   const attackLabel = r.attack_name || (c.attacks.find((x) => x.id === r.attack) || {}).name || r.attack || "collusion";
   const passed = m.false_positive_rate === 0 && m.detection_rate >= 0.9;
   const nodeViews = (r.node_views || (r.attack_support && r.attack_support.node_views) || []).map((v) => `<tr>
@@ -751,24 +755,24 @@ function defenseReport(r, c) {
         <span class="badge ok">Attack executed</span></div>
       <p class="small muted">Selected attack: <strong>${esc(attackLabel)}</strong>. Each coalition's attacker can only rewrite blocks stored on the nodes it holds, and is compared with the fully replicated baseline.</p>
       ${nodeViews ? `<div class="table-wrap"><table><thead><tr><th>Node view</th><th class="num">Stored blocks</th><th class="num">Storage share</th><th>Assignment rule</th></tr></thead><tbody>${nodeViews}</tbody></table></div>` : ""}
-      ${attackResultTable(supportRes)}</div>
+      ${attackResultTable(supportRes, true)}</div>
     ${securityMeasures(supportRes.security || r.security, `Security measures · ${attackLabel} under ${r.defense_name}`, [supportRes.baseline, ...supportRes.rows], true)}` : "";
 
   return `<div class="card stack"><div class="row spread"><h3>${esc(r.defense_name)} - ${esc(c.targetLabel)}</h3>
-      <span class="badge ${passed ? "ok" : "warn"}">${passed ? "Validation passed" : "Partial tail exposure"}</span></div>
+      <span class="badge ${passed ? "ok" : m.detection_rate >= 0.5 ? "warn" : "bad"}">${passed ? "Validation passed" : m.detection_rate >= 0.5 ? "Partial tail exposure" : "Validation failed"}</span></div>
       <p class="small muted">${esc(cfg.strategy_label)} over ${cfg.nodes} nodes · ${cfg.chain_blocks} blocks from the ${esc(cfg.chain_source)}. ${r.red_team_reference ? `Red-team reference on the full chain: ${esc(r.red_team_reference.status)} (ASR ${r.red_team_reference.asr}).` : ""}</p>
       <div class="row"><span class="badge">${cfg.chain_blocks} blocks partitioned</span>
         <span class="badge ${m.model_agreement ? "ok" : "bad"}">Model check ${m.model_agreement ? "passed" : "failed"}</span>
         <span class="badge">Storage per node ${m.storage_percent_of_full}%</span></div>
       <h4>Verification accuracy</h4>
-      <div class="row"><span class="badge ${m.detection_rate >= 0.9 ? "ok" : "warn"}" title="Share of rewrites by coalitions smaller than all nodes that verification rejected">Tampered rewrites rejected ${pct(m.detection_rate)}</span>
+      <div class="row"><span class="badge ${securityLevelTone(m.detection_rate)}" title="Share of rewrites by coalitions smaller than all nodes that verification rejected">Tampered rewrites rejected ${pct(m.detection_rate)}</span>
         <span class="badge ${m.false_positive_rate === 0 ? "ok" : "bad"}">Genuine chain accepted ${pct(1 - m.false_positive_rate)}</span>
-        <span class="badge ${m.detection_rate === 1 ? "ok" : "warn"}">False acceptance ${pct(1 - m.detection_rate)}</span>
+        <span class="badge ${asrTone(1 - m.detection_rate)}">False acceptance ${pct(1 - m.detection_rate)}</span>
         <span class="badge ${m.false_positive_rate === 0 ? "ok" : "bad"}">False rejection ${pct(m.false_positive_rate)}</span></div>
       <p class="small muted">${m.physical_cases} physical rewrite checks on cloned chains (${m.model_agreement ? "every outcome matched the model" : "some outcomes did not match the model"}). An all-node coalition is left out of the rejection rate: no one is left to detect it.</p>
       <h4>Attack success</h4>
-      <div class="row"><span class="badge ${h.asr > 0 ? "warn" : "ok"}">ASR at ${h.colluding} colluders: ${pct(h.baseline_asr)} → ${pct(h.asr)}</span>
-        <span class="badge ${h.asr_head_pin === 0 ? "ok" : "warn"}">With head pin: ${pct(h.asr_head_pin)}</span></div>
+      <div class="row"><span class="badge ${asrTone(h.asr)}">ASR at ${h.colluding} colluders: ${pct(h.baseline_asr)} → ${pct(h.asr)}</span>
+        <span class="badge ${asrTone(h.asr_head_pin)}">With head pin: ${pct(h.asr_head_pin)}</span></div>
       <h4>Runtime and storage</h4>
       <div class="row"><span class="badge ${m.latency_ms < m.latency_target_ms ? "ok" : "bad"}">Average verify ${m.latency_ms} ms</span>
         <span class="badge">Verify target ${m.latency_target_ms} ms</span>
@@ -794,7 +798,7 @@ function partitionAttackReport(data, opts = {}) {
   }
   const asrPct = ((data.asr ?? 0) * 100).toFixed(1);
   const dePct = ((data.defense_effectiveness ?? 0) * 100).toFixed(1);
-  const isBypassed = data.result === "Success";
+  const isBypassed = data.result === "Success" || data.verification_status === "Bypassed";
   const findingText = data.first_finding ? esc(data.first_finding.detail) : "None (Cross-reference integrity held)";
   const colludersList = Array.isArray(data.colluder_names)
     ? data.colluder_names
@@ -818,9 +822,9 @@ function partitionAttackReport(data, opts = {}) {
       <span class="badge ${isBypassed ? "bad" : "ok"}">${isBypassed ? "Attack Succeeded (Defense Bypassed)" : "Attack Blocked (Tampering Detected)"}</span>
     </div>
     <div class="row" style="gap: 12px; margin: 6px 0;">
-      <span class="badge ${data.asr > 0 ? "bad" : "ok"}">ASR: ${asrPct}%</span>
-      <span class="badge ${data.defense_effectiveness > 0 ? "ok" : "bad"}">DE (Defense Effectiveness): ${dePct}%</span>
-      <span class="badge">${esc(data.verification_status)}</span>
+      <span class="badge ${asrTone(data.asr ?? 0)}">ASR: ${asrPct}%</span>
+      <span class="badge ${riskReductionTone(data.defense_effectiveness ?? 0)}">DE (Defense Effectiveness): ${dePct}%</span>
+      <span class="badge ${isBypassed ? "bad" : "ok"}">${esc(data.verification_status)}</span>
     </div>
     <div class="table-wrap">
       <table>
@@ -965,8 +969,7 @@ function renderSecurity() {
           note: "Each cell is the worst case for that defence: the strongest coalition short of all nodes. Security level is 1 - attacker advantage; 100% means every forgery is caught.",
         };
       }
-      const tone = (v) => (v >= 0.9 ? "ok" : v >= 0.5 ? "warn" : "bad");
-      const cell = (s) => !s ? `<td class="num"><span class="small muted">N/A</span></td>` : `<td class="num"><span class="badge ${tone(s.security_level)}">Security ${pct(s.security_level)}</span>
+      const cell = (s) => !s ? `<td class="num"><span class="small muted">N/A</span></td>` : `<td class="num"><span class="badge ${securityLevelTone(s.security_level)}">Security ${pct(s.security_level)}</span>
         <br><span class="small muted">ASR ${pct(s.asr)}${s.risk_reduction != null ? ` · reduction ${pct(s.risk_reduction)}` : ""}</span></td>`;
       out.innerHTML = `<div class="card stack"><div class="row spread"><h3>All attacks × defences · ${esc(c.targetLabel)}</h3></div>
         <p class="small muted">${esc(data.note)}</p>
@@ -1117,13 +1120,24 @@ function renderSecurity() {
         for (const atkId of attacksToRun) {
           if (atkId === "collusion") {
             const data = await api("/api/security/manipulation_collusion", "POST", {});
-            const matrix = data.matrix.map((m) => `<tr>
+            const thresholdAsr = (data.security && data.security.asr != null) ? data.security.asr : 1.0;
+            const matrix = data.matrix.map((m) => {
+              const keyBad = m.key_reconstructed === true || /^reconstructed$/i.test(String(m.key_reconstructed || ""));
+              const consBad = m.consensus_hijacked === true || /^majority$/i.test(String(m.consensus_hijacked || ""));
+              const consLabel = typeof m.consensus_hijacked === "string"
+                ? m.consensus_hijacked
+                : (consBad ? "Majority" : "Outvoted");
+              const pipeBad = m.verification_passed === true || /^bypassed$/i.test(String(m.verification_passed || ""));
+              const isSuccess = m.status === "Success" || (m.status == null && m.asr >= 0.5);
+              const resPct = m.asr != null ? pct(m.asr) : (isSuccess ? "100%" : "0%");
+              return `<tr>
                 <td>${m.colluding} of ${data.nodes}</td>
-                <td>${m.key_reconstructed ? `<span class="badge bad">Reconstructed</span>` : `<span class="badge ok">Safe</span>`}</td>
-                <td>${m.consensus_hijacked ? `<span class="badge bad">Majority</span>` : `<span class="badge ok">Outvoted</span>`}</td>
-                <td>${m.verification_passed ? `<span class="badge bad">Bypassed</span>` : `<span class="badge ok">Blocked</span>`}</td>
-                <td class="num">${m.status === "Success" ? `<span class="badge bad">Success (100%)</span>` : `<span class="badge ok">Failure (0%)</span>`}</td></tr>`).join("");
-            resultsHtml += `<div class="card stack"><div class="row spread"><h3>Collusion attack · ${esc(c.targetLabel)}</h3><span class="badge bad">ASR: 100% at threshold (≥ ${data.threshold} nodes)</span></div>
+                <td><span class="badge ${keyBad ? "bad" : "ok"}">${keyBad ? "Reconstructed" : "Safe"}</span></td>
+                <td><span class="badge ${consBad ? "bad" : "ok"}">${esc(consLabel)}</span></td>
+                <td><span class="badge ${pipeBad ? "bad" : "ok"}">${pipeBad ? "Bypassed" : "Blocked"}</span></td>
+                <td class="num"><span class="badge ${isSuccess ? "ok" : "bad"}">${isSuccess ? `Success (${resPct})` : `Failure (${resPct})`}</span></td></tr>`;
+            }).join("");
+            resultsHtml += `<div class="card stack"><div class="row spread"><h3>Collusion attack · ${esc(c.targetLabel)}</h3><span class="badge ${asrTone(thresholdAsr)}">ASR: ${pct(thresholdAsr)} at threshold (≥ ${data.threshold} nodes)</span></div>
               <p class="small muted">${esc(data.scenario)} Consensus is hijacked and verification bypassed once ${data.threshold} of ${data.nodes} organisations collude.</p>
               <div class="table-wrap"><table><thead><tr><th>Colluding organisations</th><th>Bloom key</th><th>Consensus</th><th>Verification pipeline</th><th class="num">Result (ASR)</th></tr></thead><tbody>${matrix}</tbody></table></div>
               ${securityMeasures(data.security, "Security measures · Collusion attack")}
@@ -1144,13 +1158,16 @@ function renderSecurity() {
             const endpoint = atkId === "manipulation" ? "/api/security/manipulation" : `/api/security/${atkId}`;
             const data = await api(endpoint, "POST", {});
             const row = (data.rows && data.rows.find((r) => r.system === c.target)) || (data.rows && data.rows[0]) || {};
-            const kind = { resisted: "ok", resists: "ok", vulnerable: "bad", leaks: "bad" }[row.verdict] || (data.asr > 0 ? "bad" : "ok");
+            const kind = { resisted: "ok", resists: "ok", failure: "ok", blocked: "ok", safe: "ok", vulnerable: "bad", leaks: "bad", success: "bad", bypassed: "bad" }[String(row.verdict || "").toLowerCase()] || (data.asr >= 0.5 ? "bad" : data.asr > 0.1 ? "warn" : "ok");
             const stratTitle = data.strategy || (c.attacks.find((x) => x.id === atkId) || {}).name || "Manipulation attack";
 
-            const rowsHtml = (data.rows || []).map((r) => `<tr>
-              <td><strong>${esc(r.system === "conventional" ? "Conventional (unkeyed SHA-256)" : "Bloom filter (keyed HMAC)")}</strong></td>
-              <td><span class="badge ${r.forgery_accepted ? "bad" : "ok"}">${r.forgery_accepted ? "Forgery accepted" : "Rejected"}</span></td>
-              <td class="small">${esc(r.detail)}</td></tr>`).join("");
+            const rowsHtml = (data.rows || []).map((r) => {
+              const accepted = Boolean(r.forgery_accepted || r.status === "Success" || r.verification_passed);
+              return `<tr>
+                <td><strong>${esc(r.system === "conventional" ? "Conventional (unkeyed SHA-256)" : "Bloom filter (keyed HMAC)")}</strong></td>
+                <td><span class="badge ${accepted ? "bad" : "ok"}">${accepted ? "Forgery accepted" : "Rejected"}</span></td>
+                <td class="small">${esc(r.detail)}</td></tr>`;
+            }).join("");
 
             resultsHtml += `<div class="card stack">
               <div class="row spread">
